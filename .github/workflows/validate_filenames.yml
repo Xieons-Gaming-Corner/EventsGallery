@@ -16,13 +16,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate filenames
+      - name: Validate filenames and create ZIP
         shell: python
         run: |
           import os
           import re
           import subprocess
           import sys
+          import zipfile
+          from pathlib import Path
 
           result = subprocess.run(
               ["git", "ls-files", "-z"],
@@ -30,11 +32,32 @@ jobs:
               stdout=subprocess.PIPE,
           )
 
-          paths = [
+          paths = sorted(
               os.fsdecode(path)
               for path in result.stdout.split(b"\0")
               if path
-          ]
+          )
+
+          output_dir = Path(os.environ["RUNNER_TEMP"]) / "filename-report"
+          output_dir.mkdir(parents=True, exist_ok=True)
+
+          text_path = output_dir / "file-names.txt"
+          zip_path = output_dir / "file-names.zip"
+
+          with text_path.open(
+              "w", encoding="utf-8", errors="backslashreplace", newline="\n"
+          ) as report:
+              for path in paths:
+                  report.write(path + "\n")
+
+          with zipfile.ZipFile(
+              zip_path,
+              mode="w",
+              compression=zipfile.ZIP_DEFLATED,
+          ) as archive:
+              archive.write(text_path, arcname="file-names.txt")
+
+          print(f"Created filename ZIP containing {len(paths)} paths.")
 
           invalid_chars = re.compile(r'[<>:"\\|?*\x00-\x1f]')
           reserved_names = re.compile(
@@ -71,6 +94,7 @@ jobs:
 
           if failures:
               print(f"Found {len(failures)} incompatible paths:")
+
               for path, reasons in failures[:100]:
                   print(f"\n{path!r}")
                   for reason in reasons:
@@ -85,3 +109,12 @@ jobs:
               sys.exit(1)
 
           print("All tracked filenames passed validation.")
+
+      - name: Upload zipped filename list
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-file-names
+          path: ${{ runner.temp }}/filename-report/file-names.zip
+          if-no-files-found: warn
+          retention-days: 30
